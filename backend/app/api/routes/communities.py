@@ -4,6 +4,7 @@ import uuid
 
 from fastapi import APIRouter, HTTPException, Query, status
 from sqlalchemy import func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import (
@@ -25,6 +26,7 @@ from app.models import (
     Membership,
     User,
 )
+from app.realtime import voice
 from app.realtime.hub import hub
 from app.schemas.community import (
     ActivityOut,
@@ -37,8 +39,10 @@ from app.schemas.community import (
     CommunityUpdate,
     MemberOut,
     RoleUpdate,
+    TransferIn,
 )
 from app.schemas.user import UserPublic
+from app.services.accounts import delete_community
 from app.services.activity import publish_activity, record_activity
 
 router = APIRouter(prefix="/communities", tags=["communities"])
@@ -164,24 +168,56 @@ async def update_community(
     return await get_community(slug, session, user)
 
 
+@router.delete("/{slug}", status_code=status.HTTP_204_NO_CONTENT)
+async def remove_community(slug: str, session: SessionDep, user: CurrentUser) -> None:
+    community = await get_community_by_slug(session, slug)
+    await require_role(session, community, user, MemberRole.OWNER)
+    await delete_community(session, community)
+    await session.commit()
+
+
+@router.post("/{slug}/transfer", response_model=CommunityDetail, summary="Hand over ownership")
+async def transfer(
+    slug: str, body: TransferIn, session: SessionDep, user: CurrentUser
+) -> CommunityDetail:
+    community = await get_community_by_slug(session, slug)
+    mine = await require_role(session, community, user, MemberRole.OWNER)
+    target = await get_membership(session, community.id, body.user_id)
+    if target is None or target.user_id == user.id:
+        raise not_found("Member")
+    mine.role, target.role = MemberRole.ADMIN, MemberRole.OWNER
+    community.owner_id = target.user_id
+    await session.commit()
+    return await get_community(slug, session, user)
+
+
 @router.post("/{slug}/join", response_model=CommunityDetail)
 async def join(slug: str, session: SessionDep, user: CurrentUser) -> CommunityDetail:
     community = await get_community_by_slug(session, slug)
     if await get_membership(session, community.id, user.id) is None:
         if not community.is_public:
-            # Invite links come with the invitations feature; private stays private for now.
+            # Private communities are joined through an invite, see routes/invites.py.
             raise not_found("Community")
-        session.add(Membership(community_id=community.id, user_id=user.id))
-        await session.execute(
-            update(Community)
-            .where(Community.id == community.id)
-            .values(member_count=Community.member_count + 1)
-        )
-        event = record_activity(session, community.id, user, "member.joined")
-        await session.commit()
-        await session.refresh(community)
-        await publish_activity(event)
+        await add_member(session, community, user)
     return await get_community(slug, session, user)
+
+
+async def add_member(session: AsyncSession, community: Community, user: User) -> None:
+    session.add(Membership(community_id=community.id, user_id=user.id))
+    try:
+        await session.flush()
+    except IntegrityError:  # a parallel request just added them
+        await session.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, "You're already a member")
+    await session.execute(
+        update(Community)
+        .where(Community.id == community.id)
+        .values(member_count=Community.member_count + 1)
+    )
+    event = record_activity(session, community.id, user, "member.joined")
+    await session.commit()
+    await session.refresh(community)
+    await publish_activity(event)
 
 
 @router.post("/{slug}/leave", status_code=status.HTTP_204_NO_CONTENT)
@@ -200,7 +236,14 @@ async def _remove_member(session: AsyncSession, community: Community, m: Members
         .where(Community.id == community.id)
         .values(member_count=Community.member_count - 1)
     )
+    channels = select(Channel.id).where(Channel.community_id == community.id)
+    channel_ids = [str(c) for c in await session.scalars(channels)]
     await session.commit()
+    # Cut live updates and calls now, not at the next reconnect.
+    topics = [f"{kind}:{c}" for c in channel_ids for kind in ("channel", "voice")]
+    await hub.revoke(str(m.user_id), [f"community:{community.id}", *topics])
+    await voice.remove_user(community.id, channel_ids, str(m.user_id))
+    await hub.publish(f"user:{m.user_id}", "community.left", {"slug": community.slug})
 
 
 # ---------------------------------------------------------------------- members
@@ -266,6 +309,20 @@ async def kick(slug: str, user_id: uuid.UUID, session: SessionDep, user: Current
     await _remove_member(session, community, target)
 
 
+@router.get("/{slug}/voice", summary="Who is in each voice channel")
+async def voice_rosters(
+    slug: str, session: SessionDep, user: CurrentUser
+) -> dict[uuid.UUID, list[UserPublic]]:
+    community = await get_community_by_slug(session, slug)
+    await require_role(session, community, user)
+    channels = await _visible_channels(session, community.id)
+    return {
+        c.id: [p["user"] for p in await voice.peers(str(c.id))]
+        for c in channels
+        if c.kind == ChannelKind.VOICE
+    }
+
+
 # --------------------------------------------------------------------- activity
 
 
@@ -297,8 +354,8 @@ async def create_channel(
 ) -> Channel:
     community = await get_community_by_slug(session, slug)
     await require_role(session, community, user, MemberRole.ADMIN)
-    if body.kind == ChannelKind.THREAD:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Thread channels are created by issues")
+    if body.kind in (ChannelKind.THREAD, ChannelKind.DIRECT):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "You can't create this kind of channel")
     max_pos = await session.scalar(
         select(func.max(Channel.position)).where(Channel.community_id == community.id)
     )
