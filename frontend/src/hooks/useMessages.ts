@@ -71,10 +71,10 @@ export function useMessages(channelId: string, me: UserPublic | null) {
 
   const messages = query.data?.pages.flat() ?? [];
 
-  async function send(content: string) {
+  async function send(content: string, replyTo?: string, uploads: string[] = []) {
     const msg = await api<Message>(`/channels/${channelId}/messages`, {
       method: "POST",
-      body: { content },
+      body: { content, reply_to_id: replyTo, upload_ids: uploads },
     });
     qc.setQueryData<Pages>(key, (d) => upsert(d, msg));
   }
