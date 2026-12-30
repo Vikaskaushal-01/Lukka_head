@@ -10,10 +10,21 @@ from app.api.deps import (
     forbidden,
     not_found,
 )
-from app.models import ROLE_RANK, MemberRole, Message
+from app.core import ratelimit
+from app.models import (
+    ROLE_RANK,
+    Channel,
+    ChannelKind,
+    DirectChannel,
+    MemberRole,
+    Message,
+    Upload,
+    User,
+)
 from app.models.base import utcnow
 from app.realtime.hub import hub
 from app.schemas.message import MessageCreate, MessageOut, MessageUpdate
+from app.services import notifications
 
 router = APIRouter(tags=["messages"])
 
@@ -50,10 +61,9 @@ async def list_messages(
 async def send_message(
     channel_id: uuid.UUID, body: MessageCreate, session: SessionDep, user: CurrentUser
 ) -> Message:
-    await channel_with_access(session, channel_id, user, write=True)
+    await ratelimit.hit(f"message:{user.id}", 60, 60)
+    channel, _ = await channel_with_access(session, channel_id, user, write=True)
     content = body.content.strip()
-    if not content:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Message is empty")
     if body.reply_to_id is not None:
         parent = await session.get(Message, body.reply_to_id)
         if parent is None or parent.channel_id != channel_id:
@@ -62,11 +72,45 @@ async def send_message(
         channel_id=channel_id, author_id=user.id, content=content, reply_to_id=body.reply_to_id
     )
     message.author = user
+    message.attachments = await _take_uploads(session, user, body.upload_ids)
     session.add(message)
+    await session.flush()
+    items = []
+    if channel.kind != ChannelKind.DIRECT:
+        items = await notifications.for_message(session, message, channel, user)
     await session.commit()
     out = MessageOut.model_validate(message)
     await hub.publish(_topic(channel_id), "message.created", out.model_dump(mode="json"))
+    await notifications.publish(items)
+    await _announce(session, channel, user)
     return message
+
+
+async def _take_uploads(session: SessionDep, user: User, ids: list[uuid.UUID]) -> list[Upload]:
+    if not ids:
+        return []
+    found = list(
+        await session.scalars(
+            select(Upload).where(
+                Upload.id.in_(ids), Upload.owner_id == user.id, Upload.message_id.is_(None)
+            )
+        )
+    )
+    if len(found) != len(set(ids)):
+        raise not_found("File")
+    return found
+
+
+async def _announce(session: SessionDep, channel: Channel, author: User) -> None:
+    """Tell people who don't have the channel open that there is something new in it."""
+    data = {"channel_id": str(channel.id), "author_id": str(author.id)}
+    if channel.kind == ChannelKind.DIRECT:
+        direct = await session.get(DirectChannel, channel.id)
+        name = {"author_name": author.display_name}
+        for user_id in (direct.user_a_id, direct.user_b_id):
+            await hub.publish(f"user:{user_id}", "direct.message", data | name)
+    elif channel.kind != ChannelKind.THREAD:
+        await hub.publish(f"community:{channel.community_id}", "message.activity", data)
 
 
 async def _own_or_moderate(
@@ -78,7 +122,11 @@ async def _own_or_moderate(
     _, membership = await channel_with_access(session, message.channel_id, user)
     if message.author_id == user.id:
         return message
-    if allow_moderator and ROLE_RANK[membership.role] >= ROLE_RANK[MemberRole.MODERATOR]:
+    if (
+        membership
+        and allow_moderator
+        and ROLE_RANK[membership.role] >= ROLE_RANK[MemberRole.MODERATOR]
+    ):
         return message
     raise forbidden()
 
@@ -88,7 +136,10 @@ async def edit_message(
     message_id: uuid.UUID, body: MessageUpdate, session: SessionDep, user: CurrentUser
 ) -> Message:
     message = await _own_or_moderate(session, message_id, user, allow_moderator=False)
-    message.content = body.content.strip()
+    content = body.content.strip()
+    if not content and not message.attachments:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Message is empty")
+    message.content = content
     message.edited_at = utcnow()
     await session.commit()
     out = MessageOut.model_validate(message)
