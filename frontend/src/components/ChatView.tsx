@@ -1,12 +1,15 @@
 import clsx from "clsx";
-import { Hash, Megaphone, MessagesSquare, Pencil, Trash2 } from "lucide-react";
+import { Hash, Megaphone, MessagesSquare, Pencil, Reply, Trash2, X } from "lucide-react";
 import { type FormEvent, type KeyboardEvent, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { useMarkRead } from "@/hooks/useInbox";
 import { useMessages } from "@/hooks/useMessages";
+import { useUploads } from "@/hooks/useUploads";
 import { useAuth } from "@/lib/auth";
 import { formatDay, formatTime } from "@/lib/format";
 import { realtime } from "@/lib/realtime";
 import type { Message } from "@/lib/types";
+import { AttachButton, Attachments, PendingFiles } from "./Files";
 import { Avatar, Empty, ErrorText, Md, Spinner } from "./ui";
 
 const GROUP_WINDOW_MS = 5 * 60 * 1000;
@@ -18,7 +21,7 @@ interface Props {
   canModerate: boolean;
   readOnlyReason?: string;
   emptyTitle?: string;
-  kind?: "text" | "announcement" | "thread";
+  kind?: "text" | "announcement" | "thread" | "direct";
 }
 
 export function ChatView({ channelId, placeholder, canWrite, canModerate, readOnlyReason, emptyTitle, kind = "text" }: Props) {
@@ -28,15 +31,20 @@ export function ChatView({ channelId, placeholder, canWrite, canModerate, readOn
   const [error, setError] = useState<unknown>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const lastTyping = useRef(0);
+  const [replyTo, setReplyTo] = useState<Message | null>(null);
+  const uploads = useUploads();
+  useMarkRead(kind === "thread" ? null : channelId, messages[0]);
 
   async function submit(e?: FormEvent) {
     e?.preventDefault();
     const content = draft.trim();
-    if (!content) return;
+    if ((!content && !uploads.ids.length) || uploads.busy) return;
     setDraft("");
     setError(null);
     try {
-      await send(content);
+      await send(content, replyTo?.id, uploads.ids);
+      setReplyTo(null);
+      uploads.clear();
     } catch (err) {
       setDraft(content);
       setError(err);
@@ -86,7 +94,9 @@ export function ChatView({ channelId, placeholder, canWrite, canModerate, readOn
                 {newDay && <DayDivider iso={m.created_at} />}
                 <MessageRow
                   message={m}
-                  grouped={grouped}
+                  parent={m.reply_to_id ? messages.find((x) => x.id === m.reply_to_id) : undefined}
+                  onReply={canWrite ? () => setReplyTo(m) : null}
+                  grouped={grouped && !m.reply_to_id}
                   mine={m.author.id === me?.id}
                   canModerate={canModerate}
                   editing={editing === m.id}
@@ -114,17 +124,29 @@ export function ChatView({ channelId, placeholder, canWrite, canModerate, readOn
       <div className="px-4 pb-4">
         <ErrorText error={error} />
         {canWrite ? (
-          <form onSubmit={submit} className="rounded-lg bg-raised px-4 py-2.5">
+          <form onSubmit={submit} className="rounded-lg bg-raised px-4 py-2.5" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); uploads.add(e.dataTransfer.files); }}>
+            {replyTo && (
+              <p className="mb-2 flex items-center gap-2 text-xs text-muted">
+                <span className="min-w-0 flex-1 truncate">Replying to {replyTo.author.display_name}: {replyTo.content || "a file"}</span>
+                <button type="button" className="btn-ghost p-1" aria-label="Cancel reply" onClick={() => setReplyTo(null)}><X size={14} /></button>
+              </p>
+            )}
+            <PendingFiles files={uploads.files} onRemove={uploads.remove} />
+            <div className="flex items-start gap-2">
+              <AttachButton onPick={uploads.add} />
             <textarea
               value={draft}
               onChange={(e) => onChange(e.target.value)}
               onKeyDown={onKeyDown}
+              onPaste={(e) => e.clipboardData.files.length && uploads.add(e.clipboardData.files)}
               placeholder={placeholder}
               rows={Math.min(8, draft.split("\n").length)}
               maxLength={4000}
               className="w-full resize-none bg-transparent text-sm outline-none placeholder:text-faint"
               aria-label="Message"
             />
+              {uploads.files.length > 0 && <button className="btn-primary py-1" disabled={uploads.busy}>Send</button>}
+            </div>
           </form>
         ) : (
           <div className="rounded-lg bg-raised px-4 py-3 text-sm text-faint">{readOnlyReason}</div>
@@ -153,6 +175,8 @@ function DayDivider({ iso }: { iso: string }) {
 
 interface RowProps {
   message: Message;
+  parent: Message | undefined;
+  onReply: (() => void) | null;
   grouped: boolean;
   mine: boolean;
   canModerate: boolean;
@@ -163,7 +187,7 @@ interface RowProps {
   onDelete: () => void;
 }
 
-function MessageRow({ message: m, grouped, mine, canModerate, editing, onEdit, onCancelEdit, onSaveEdit, onDelete }: RowProps) {
+function MessageRow({ message: m, parent, onReply, grouped, mine, canModerate, editing, onEdit, onCancelEdit, onSaveEdit, onDelete }: RowProps) {
   const [value, setValue] = useState(m.content);
   return (
     <div className={clsx("group relative -mx-4 flex gap-3 px-4 hover:bg-surface/60", grouped ? "py-0.5" : "mt-3 pt-1 pb-0.5")}>
@@ -185,6 +209,7 @@ function MessageRow({ message: m, grouped, mine, canModerate, editing, onEdit, o
             </time>
           </div>
         )}
+        {m.reply_to_id && <p className="truncate text-xs text-faint">{parent ? `Replying to ${parent.author.display_name}: ${parent.content || "a file"}` : "Replying to an earlier message"}</p>}
         {editing ? (
           <form
             onSubmit={(e) => {
@@ -215,21 +240,29 @@ function MessageRow({ message: m, grouped, mine, canModerate, editing, onEdit, o
           </form>
         ) : (
           <div className="text-sm">
-            <Md compact>{m.content}</Md>
+            {m.content && <Md compact>{m.content}</Md>}
             {m.edited_at && <span className="text-[10px] text-faint"> (edited)</span>}
           </div>
         )}
+        <Attachments items={m.attachments} />
       </div>
-      {(mine || canModerate) && !editing && (
-        <div className="absolute -top-3 right-4 hidden gap-0.5 rounded-md border border-line bg-panel p-0.5 shadow group-hover:flex">
+      {(mine || canModerate || onReply) && !editing && (
+        <div className="absolute -top-3 right-4 hidden gap-0.5 rounded-md border border-line bg-panel p-0.5 shadow group-focus-within:flex group-hover:flex [@media(hover:none)]:flex">
+          {onReply && (
+            <button className="btn-ghost p-1.5" onClick={onReply} aria-label={`Reply to ${m.author.display_name}`}>
+              <Reply size={14} />
+            </button>
+          )}
           {mine && (
             <button className="btn-ghost p-1.5" onClick={onEdit} aria-label="Edit message">
               <Pencil size={14} />
             </button>
           )}
-          <button className="btn-ghost p-1.5 hover:text-danger" onClick={onDelete} aria-label="Delete message">
-            <Trash2 size={14} />
-          </button>
+          {(mine || canModerate) && (
+            <button className="btn-ghost p-1.5 hover:text-danger" onClick={onDelete} aria-label="Delete message">
+              <Trash2 size={14} />
+            </button>
+          )}
         </div>
       )}
     </div>
