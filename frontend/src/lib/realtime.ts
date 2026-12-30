@@ -16,6 +16,7 @@ type Handler = (e: RealtimeEvent) => void;
 class Realtime {
   private ws: WebSocket | null = null;
   private handlers = new Map<string, Set<Handler>>();
+  private direct = new Map<string, Set<Handler>>();
   private reconnectListeners = new Set<() => void>();
   private attempts = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -55,6 +56,16 @@ class Realtime {
     };
   }
 
+  /** For topics the server delivers without being asked, like your own user topic. */
+  on(topic: string, handler: Handler): () => void {
+    const set = this.direct.get(topic) ?? new Set();
+    this.direct.set(topic, set.add(handler));
+    return () => {
+      set.delete(handler);
+      if (set.size === 0 && this.direct.get(topic) === set) this.direct.delete(topic);
+    };
+  }
+
   onReconnect(fn: () => void): () => void {
     this.reconnectListeners.add(fn);
     return () => this.reconnectListeners.delete(fn);
@@ -64,7 +75,7 @@ class Realtime {
     this.send({ op: "typing", channel_id: channelId });
   }
 
-  private send(msg: object): void {
+  send(msg: object): void {
     if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(msg));
   }
 
@@ -85,8 +96,9 @@ class Realtime {
 
     ws.onmessage = (msg) => {
       const data = JSON.parse(msg.data);
-      if (!data.topic) return; // control frame (ready/subscribed/pong/error)
+      if (!data.topic || !data.event) return; // control frame (ready/subscribed/pong/error)
       this.handlers.get(data.topic)?.forEach((fn) => fn(data as RealtimeEvent));
+      this.direct.get(data.topic)?.forEach((fn) => fn(data as RealtimeEvent));
     };
 
     ws.onclose = async (e) => {

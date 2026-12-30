@@ -60,12 +60,13 @@ export async function api<T>(path: string, opts: RequestOptions = {}, retried = 
   }
   const headers: Record<string, string> = {};
   if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
-  if (opts.body !== undefined) headers["Content-Type"] = "application/json";
+  const form = opts.body instanceof FormData; // the browser sets its own content type for these
+  if (opts.body !== undefined && !form) headers["Content-Type"] = "application/json";
 
   const res = await fetch(url, {
     method: opts.method ?? "GET",
     headers,
-    body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+    body: form ? (opts.body as FormData) : opts.body === undefined ? undefined : JSON.stringify(opts.body),
     credentials: "same-origin",
   });
 

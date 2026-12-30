@@ -11,6 +11,8 @@ interface AuthState {
   register: (data: { username: string; email: string; password: string; display_name?: string }) => Promise<void>;
   logout: () => Promise<void>;
   setUser: (user: UserMe) => void;
+  changePassword: (current: string, next: string) => Promise<void>;
+  deleteAccount: (password: string) => Promise<void>;
 }
 
 export const useAuth = create<AuthState>((set) => {
@@ -35,6 +37,13 @@ export const useAuth = create<AuthState>((set) => {
     },
     async logout() {
       await api("/auth/logout", { method: "POST" }).catch(() => undefined);
+      setSession(null);
+    },
+    async changePassword(current, next) {
+      setSession(await api<AuthOut>("/auth/password", { method: "POST", body: { current_password: current, new_password: next } }));
+    },
+    async deleteAccount(password) {
+      await api("/auth/delete-account", { method: "POST", body: { password } });
       setSession(null);
     },
     setUser(user) {
