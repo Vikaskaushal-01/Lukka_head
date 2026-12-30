@@ -13,10 +13,12 @@ from app.models import (
     Channel,
     ChannelKind,
     Community,
+    DirectChannel,
     MemberRole,
     Membership,
     User,
 )
+from app.services.blocks import blocked_with
 
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
 _bearer = HTTPBearer(auto_error=False)
@@ -33,7 +35,8 @@ async def user_from_access_token(session: AsyncSession, token: str) -> User | No
         payload = decode_token(token, "access")
     except TokenError:
         return None
-    return await session.get(User, payload["sub"])
+    user = await session.get(User, payload["sub"])
+    return None if user is None or user.is_deleted else user
 
 
 async def get_current_user(
@@ -94,10 +97,20 @@ async def require_role(
 
 async def channel_with_access(
     session: AsyncSession, channel_id: uuid.UUID, user: User, *, write: bool = False
-) -> tuple[Channel, Membership]:
+) -> tuple[Channel, Membership | None]:
+    """The membership is None in direct conversations, where nobody outranks anybody."""
     channel = await session.get(Channel, channel_id)
     if channel is None:
         raise not_found("Channel")
+    if channel.kind == ChannelKind.DIRECT:
+        direct = await session.get(DirectChannel, channel.id)
+        if direct is None or user.id not in (direct.user_a_id, direct.user_b_id):
+            raise not_found("Channel")
+        if write:
+            other = await session.get(User, direct.other(user.id))
+            if other.is_deleted or await blocked_with(session, user.id, [other.id]):
+                raise forbidden("You can't message this person")
+        return channel, None
     community = await session.get(Community, channel.community_id)
     assert community is not None
     membership = await require_role(session, community, user)
