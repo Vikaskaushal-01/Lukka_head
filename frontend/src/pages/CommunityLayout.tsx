@@ -1,13 +1,13 @@
 import { useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
-import { FolderGit2, Hash, Home, Lock, Megaphone, Plus, Volume2 } from "lucide-react";
+import { FolderGit2, Hash, Home, Lock, Megaphone, Plus, Settings, Volume2 } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
 import { NavLink, Outlet, useOutletContext, useParams } from "react-router-dom";
 import { Empty, ErrorText, Modal, Spinner } from "@/components/ui";
-import { keys, useCommunity } from "@/hooks/queries";
+import { keys, useCommunity, useUnread, useVoiceRosters } from "@/hooks/queries";
 import { api } from "@/lib/api";
 import { realtime } from "@/lib/realtime";
-import { type Activity, atLeast, type Channel, type ChannelKind, type CommunityDetail } from "@/lib/types";
+import { type Activity, atLeast, type Channel, type ChannelKind, type CommunityDetail, type UserPublic } from "@/lib/types";
 import { JoinCard } from "./CommunityHome";
 
 export function useCommunityContext() {
@@ -19,6 +19,7 @@ const CHANNEL_ICON: Record<ChannelKind, typeof Hash> = {
   announcement: Megaphone,
   voice: Volume2,
   thread: Hash,
+  direct: Hash,
 };
 
 export function CommunityLayout() {
@@ -27,12 +28,18 @@ export function CommunityLayout() {
   const { data: community, isPending, error } = useCommunity(slug);
   const [creatingChannel, setCreatingChannel] = useState(false);
   const isMember = community?.my_role != null;
+  const { data: unread } = useUnread();
+  const { data: rosters } = useVoiceRosters(slug, isMember);
 
   // Live channel list + activity feed for this community.
   useEffect(() => {
     if (!community?.id || !isMember) return;
     return realtime.subscribe(`community:${community.id}`, (e) => {
       if (e.event.startsWith("channel.")) void qc.invalidateQueries({ queryKey: keys.community(slug) });
+      if (e.event === "voice.roster") {
+        const { channel_id, users } = e.data as { channel_id: string; users: UserPublic[] };
+        qc.setQueryData<Record<string, UserPublic[]>>(keys.voice(slug), (old) => ({ ...old, [channel_id]: users }));
+      }
       if (e.event === "activity.created") {
         qc.setQueryData<Activity[]>(keys.activity(slug), (old) => (old ? [e.data as Activity, ...old] : old));
         const kind = (e.data as Activity).kind;
@@ -65,6 +72,7 @@ export function CommunityLayout() {
           <SideLink to={`/c/${slug}/repos`} icon={FolderGit2} label="Repositories" />
           {isMember && (
             <>
+              <SideLink to={`/c/${slug}/manage`} icon={Settings} label="Members and settings" />
               <div className="flex items-center justify-between px-2 pt-4 pb-1">
                 <span className="text-[11px] font-semibold tracking-wide text-faint uppercase">Channels</span>
                 {atLeast(community.my_role, "admin") && (
@@ -74,7 +82,10 @@ export function CommunityLayout() {
                 )}
               </div>
               {community.channels.map((ch) => (
-                <SideLink key={ch.id} to={`/c/${slug}/ch/${ch.id}`} icon={CHANNEL_ICON[ch.kind]} label={ch.name} />
+                <div key={ch.id}>
+                  <SideLink to={`/c/${slug}/ch/${ch.id}`} icon={CHANNEL_ICON[ch.kind]} label={ch.name} unread={unread?.channels.includes(ch.id)} />
+                  {rosters?.[ch.id]?.map((u, i) => <p key={i} className="truncate py-0.5 pl-9 text-xs text-muted">{u.display_name}</p>)}
+                </div>
               ))}
             </>
           )}
@@ -88,7 +99,7 @@ export function CommunityLayout() {
   );
 }
 
-function SideLink({ to, icon: Icon, label, end }: { to: string; icon: typeof Hash; label: string; end?: boolean }) {
+function SideLink({ to, icon: Icon, label, end, unread }: { to: string; icon: typeof Hash; label: string; end?: boolean; unread?: boolean }) {
   return (
     <NavLink
       to={to}
@@ -98,7 +109,8 @@ function SideLink({ to, icon: Icon, label, end }: { to: string; icon: typeof Has
       }
     >
       <Icon size={17} className="shrink-0 opacity-70" />
-      <span className="truncate">{label}</span>
+      <span className={clsx("truncate", unread && "font-semibold text-ink")}>{label}</span>
+      {unread && <span className="ml-auto h-2 w-2 shrink-0 rounded-full bg-accent" role="img" aria-label="unread" />}
     </NavLink>
   );
 }
@@ -106,7 +118,7 @@ function SideLink({ to, icon: Icon, label, end }: { to: string; icon: typeof Has
 function CreateChannelModal({ slug, onClose }: { slug: string; onClose: () => void }) {
   const qc = useQueryClient();
   const [name, setName] = useState("");
-  const [kind, setKind] = useState<Exclude<ChannelKind, "thread">>("text");
+  const [kind, setKind] = useState<Exclude<ChannelKind, "thread" | "direct">>("text");
   const [error, setError] = useState<unknown>(null);
 
   async function submit(e: FormEvent) {

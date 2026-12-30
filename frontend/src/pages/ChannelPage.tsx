@@ -1,6 +1,7 @@
 import { Hash, Megaphone, Volume2 } from "lucide-react";
 import { useParams } from "react-router-dom";
 import { ChatView } from "@/components/ChatView";
+import { VoiceRoom } from "@/components/Voice";
 import { Empty } from "@/components/ui";
 import { atLeast } from "@/lib/types";
 import { useCommunityContext } from "./CommunityLayout";
@@ -28,9 +29,7 @@ export function ChannelPage() {
         )}
       </header>
       {channel.kind === "voice" ? (
-        <Empty icon={<Volume2 size={40} />} title="Voice rooms are coming soon">
-          Drop-in voice and screen sharing for pair programming are next on the roadmap.
-        </Empty>
+        <VoiceRoom channelId={channel.id} name={channel.name} slug={community.slug} />
       ) : (
         <ChatView
           key={channel.id}
