@@ -47,6 +47,9 @@ body {
 @utility btn-primary {
   @apply btn bg-accent text-white hover:bg-accent-hover;
 }
+@utility btn-danger {
+  @apply btn bg-danger text-white hover:bg-danger/85;
+}
 @utility btn-ghost {
   @apply btn text-muted hover:bg-raised hover:text-ink;
 }

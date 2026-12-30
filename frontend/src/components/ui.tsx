@@ -1,6 +1,6 @@
 import clsx from "clsx";
 import { X } from "lucide-react";
-import { type ReactNode, useEffect } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { UserPublic } from "@/lib/types";
@@ -101,4 +101,16 @@ export function RoleBadge({ role }: { role: string }) {
     moderator: "bg-sky-500/15 text-sky-400",
   };
   return <span className={clsx("rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase", styles[role])}>{role}</span>;
+}
+
+/** For actions that can't be undone: the first click asks, the second does it. */
+export function ConfirmButton({ children, confirm, onConfirm, className = "btn-ghost", disabled }: { children: ReactNode; confirm: string; onConfirm: () => void; className?: string; disabled?: boolean }) {
+  const [asking, setAsking] = useState(false);
+  if (!asking) return <button type="button" className={className} disabled={disabled} onClick={() => setAsking(true)}>{children}</button>;
+  return (
+    <span className="inline-flex items-center gap-1">
+      <button type="button" autoFocus className="btn-danger" disabled={disabled} onClick={() => { setAsking(false); onConfirm(); }}>{confirm}</button>
+      <button type="button" className="btn-ghost" onClick={() => setAsking(false)}>Cancel</button>
+    </span>
+  );
 }
