@@ -31,6 +31,28 @@ class LoginIn(BaseModel):
     password: str = Field(min_length=1, max_length=128)
 
 
+class PasswordChange(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
+
+
+class ForgotPassword(BaseModel):
+    email: EmailStr
+
+
+class ResetPassword(BaseModel):
+    token: str = Field(max_length=2000)
+    password: str = Field(min_length=8, max_length=128)
+
+
+class VerifyEmail(BaseModel):
+    token: str = Field(max_length=2000)
+
+
+class AccountDelete(BaseModel):
+    password: str = Field(min_length=1, max_length=128)
+
+
 class UserPublic(ORM):
     id: uuid.UUID
     username: str
@@ -46,10 +68,12 @@ class UserProfile(UserPublic):
     followers: int = 0
     following: int = 0
     is_following: bool = False
+    is_blocked: bool = False  # by the viewer
 
 
 class UserMe(UserProfile):
     email: str
+    email_verified: bool
 
 
 class UserUpdate(BaseModel):

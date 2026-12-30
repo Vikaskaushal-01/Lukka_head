@@ -74,6 +74,29 @@ class RoleUpdate(BaseModel):
     role: MemberRole
 
 
+class TransferIn(BaseModel):
+    user_id: uuid.UUID
+
+
+class InviteCreate(BaseModel):
+    expires_in_days: int = Field(default=7, ge=1, le=30)
+    max_uses: int | None = Field(default=None, ge=1, le=1000)
+
+
+class InviteOut(ORM):
+    code: str
+    expires_at: datetime
+    max_uses: int | None
+
+
+class InvitePreview(ORM):
+    slug: str
+    name: str
+    description: str
+    icon_url: str | None
+    member_count: int
+
+
 class ActivityOut(ORM):
     id: uuid.UUID
     kind: str
