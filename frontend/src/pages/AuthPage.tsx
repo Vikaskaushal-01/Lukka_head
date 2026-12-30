@@ -58,6 +58,7 @@ export function AuthPage({ mode }: { mode: "login" | "register" }) {
             <label className="label" htmlFor="password">Password</label>
             <input id="password" type="password" className="input" required minLength={mode === "register" ? 8 : 1} autoComplete={mode === "login" ? "current-password" : "new-password"} value={form.password} onChange={set("password")} />
           </div>
+          {mode === "login" && <Link to="/forgot" className="block text-sm text-accent hover:underline">Forgot your password?</Link>}
           <ErrorText error={error} />
           <button className="btn-primary w-full" disabled={busy}>
             {busy ? "Please wait…" : mode === "login" ? "Log in" : "Create account"}
@@ -65,9 +66,9 @@ export function AuthPage({ mode }: { mode: "login" | "register" }) {
         </form>
         <p className="mt-4 text-center text-sm text-muted">
           {mode === "login" ? (
-            <>New here? <Link to="/register" className="text-accent hover:underline">Create an account</Link></>
+            <>New here? <Link to="/register" state={location.state} className="text-accent hover:underline">Create an account</Link></>
           ) : (
-            <>Already have an account? <Link to="/login" className="text-accent hover:underline">Log in</Link></>
+            <>Already have an account? <Link to="/login" state={location.state} className="text-accent hover:underline">Log in</Link></>
           )}
         </p>
       </div>
