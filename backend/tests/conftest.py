@@ -10,6 +10,7 @@ os.environ["DEVNEX_JWT_SECRET"] = "test-secret-that-is-at-least-32-bytes-long"
 import pytest  # noqa: E402
 from httpx import ASGITransport, AsyncClient  # noqa: E402
 
+from app.core import ratelimit  # noqa: E402
 from app.core.database import engine  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import Base  # noqa: E402
@@ -19,6 +20,7 @@ from app.models import Base  # noqa: E402
 async def _db():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+    ratelimit.reset()
     yield
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
