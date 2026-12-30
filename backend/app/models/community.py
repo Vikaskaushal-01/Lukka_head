@@ -29,6 +29,8 @@ class ChannelKind(enum.StrEnum):
     ANNOUNCEMENT = "announcement"
     # Hidden channels backing an issue / pull request discussion.
     THREAD = "thread"
+    # A conversation between two people, see DirectChannel. Has no community.
+    DIRECT = "direct"
 
 
 class Community(IdMixin, CreatedMixin, Base):
@@ -61,7 +63,7 @@ class Membership(Base):
 class Channel(IdMixin, CreatedMixin, Base):
     __tablename__ = "channels"
 
-    community_id: Mapped[uuid.UUID] = mapped_column(
+    community_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("communities.id", ondelete="CASCADE"), index=True
     )
     name: Mapped[str] = mapped_column(String(100))

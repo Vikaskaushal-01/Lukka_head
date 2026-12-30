@@ -5,6 +5,7 @@ from sqlalchemy import ForeignKey, Index, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, IdMixin, utcnow
+from app.models.upload import Upload
 from app.models.user import User
 
 
@@ -22,3 +23,9 @@ class Message(IdMixin, Base):
     edited_at: Mapped[datetime | None]
 
     author: Mapped[User] = relationship(lazy="joined")
+    attachments: Mapped[list[Upload]] = relationship(
+        lazy="selectin",
+        order_by=Upload.created_at,
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )

@@ -20,8 +20,13 @@ class User(IdMixin, CreatedMixin, Base):
     bio: Mapped[str] = mapped_column(Text, default="")
     skills: Mapped[list[str]] = mapped_column(default=list)
     github_username: Mapped[str | None] = mapped_column(String(39))
+    email_verified_at: Mapped[datetime | None]
     # Bumped to invalidate every refresh token ("log out everywhere").
     token_version: Mapped[int] = mapped_column(default=0)
+
+    @property
+    def is_deleted(self) -> bool:
+        return not self.password_hash
 
 
 class Follow(Base):
