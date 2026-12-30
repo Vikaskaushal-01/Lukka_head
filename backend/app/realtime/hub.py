@@ -9,6 +9,8 @@ Topics:
     channel:<uuid>     messages, edits, deletes, typing in a channel
     community:<uuid>   activity feed, channel changes, member changes
     user:<uuid>        personal notifications
+    voice:<uuid>       people joining and leaving a call
+    peer:<id>          call setup messages for one browser
 """
 
 import asyncio
@@ -46,6 +48,10 @@ class Hub:
             return
         self._redis = redis
         self._listener = asyncio.create_task(self._listen(), name="realtime-listener")
+
+    @property
+    def redis(self) -> Redis | None:
+        return self._redis
 
     async def stop(self) -> None:
         if self._listener:
@@ -89,9 +95,26 @@ class Hub:
         else:
             await self._dispatch(topic, payload)
 
+    async def revoke(self, user_id: str, topics: list[str]) -> None:
+        """Unsubscribe all of a user's sockets, on every process."""
+        payload = json.dumps({"revoke": topics})
+        if self._redis is not None:
+            await self._redis.publish(f"{PREFIX}user:{user_id}", payload)
+        else:
+            await self._dispatch(f"user:{user_id}", payload)
+
+    async def publish_local(self, topic: str, event: str, data: Any) -> None:
+        """For events every API process receives by itself."""
+        await self._dispatch(topic, json.dumps({"topic": topic, "event": event, "data": data}))
+
     async def _dispatch(self, topic: str, payload: str) -> None:
         sockets = list(self._topics.get(topic, ()))
         if not sockets:
+            return
+        if payload.startswith('{"revoke"'):
+            for ws in sockets:
+                for revoked in json.loads(payload)["revoke"]:
+                    self.unsubscribe(ws, revoked)
             return
         results = await asyncio.gather(
             *(ws.send_text(payload) for ws in sockets), return_exceptions=True
